@@ -1,0 +1,282 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Смены — Портовая 52</title>
+  <style>
+    body { font-family: Arial, sans-serif; padding: 15px; max-width: 900px; margin: 0 auto; background: #f4f4f4; }
+    .card { background: #fff; border-radius: 10px; padding: 20px; box-shadow: 0 2px 8px rgba(0,0,0,0.1); margin-bottom: 15px; }
+    
+    input { width: 100%; padding: 12px; font-size: 16px; border: 1px solid #ccc; border-radius: 6px; box-sizing: border-box; margin-bottom: 15px; }
+    
+    /* Кнопки */
+    button { width: 100%; padding: 14px; font-size: 18px; border: none; border-radius: 8px; cursor: pointer; font-weight: bold; margin-top: 5px; transition: opacity 0.2s; }
+    button:disabled { opacity: 0.4; cursor: not-allowed; background-color: #ccc; color: #666; }
+    
+    .btn-green { background-color: #27ae60; color: white; }
+    .btn-red { background-color: #c0392b; color: white; }
+
+    /* Статус-лампочка (индикатор) */
+    #status-box { padding: 12px; border-radius: 8px; text-align: center; font-weight: bold; font-size: 16px; margin-bottom: 15px; color: white; }
+    .status-ok { background-color: #2ecc71; }
+    .status-error { background-color: #e74c3c; }
+
+    #timer { font-size: 24px; font-weight: bold; text-align: center; padding: 15px; background: #eee; border-radius: 8px; margin: 15px 0; display: none; color: #333; }
+
+    /* Таблица журнала */
+    table { width: 100%; border-collapse: collapse; background: #fff; }
+    th, td { padding: 8px; border-bottom: 1px solid #ddd; text-align: left; font-size: 13px; }
+    th { background: #f8f9fa; }
+  </style>
+</head>
+<body>
+
+  <!-- Блок входа -->
+  <div id="loginBlock" class="card">
+    <h3>Вход работника</h3>
+    <input id="workerName" placeholder="Фамилия и имя (например, Иванов И.И.)">
+    <button class="btn-green" onclick="doLogin()">Войти</button>
+  </div>
+
+  <!-- Блок работы -->
+  <div id="workBlock" class="card" style="display:none;">
+    <h3>Учёт смены</h3>
+    <p><strong>Работник:</strong> <span id="whoami"></span></p>
+
+    <!-- Индикатор зоны (лампочка) -->
+    <div id="status-box" class="status-error">Ожидание геолокации...</div>
+    <small id="debugCoords" style="color:#777; display:block; text-align:center; margin-bottom:10px;"></small>
+
+    <div style="display:flex; gap:10px;">
+      <button id="btnStart" class="btn-green" disabled onclick="startShift()">▶ Открыть смену</button>
+      <button id="btnStop" class="btn-red" disabled onclick="stopShift()">■ Закрыть смену</button>
+    </div>
+
+    <div id="timer"></div>
+  </div>
+
+  <!-- Журнал (локальный) -->
+  <div class="card">
+    <h3>Журнал смен (локально)</h3>
+    <table>
+      <thead>
+        <tr>
+          <th>Работник</th>
+          <th>Дата</th>
+          <th>Начало</th>
+          <th>Конец</th>
+          <th>Отработано</th>
+        </tr>
+      </thead>
+      <tbody id="logBody"></tbody>
+    </table>
+  </div>
+
+<script>
+  // --- НАСТРОЙКИ ЗОНЫ (Портовая, 52, Череповец) ---
+  const ZONE_LAT = 59.1215;
+  const ZONE_LON = 37.9703;
+  const ZONE_RADIUS = 500; // Радиус в метрах
+  const ZONE_NAME = 'Портовая, 52 (Череповец)';
+
+  // Хранилище
+  const STORAGE_LOG = 'shifts_log_v6';
+  const STORAGE_ACTIVE = 'active_shift_v6';
+
+  let activeShift = null;
+  let log = JSON.parse(localStorage.getItem(STORAGE_LOG) || '[]');
+  
+  // Переменные для координат (чтобы не запрашивать дважды)
+  let lastLat, lastLon; 
+
+  // Расчет расстояния (формула гаверсинуса)
+  function getDistance(lat1, lon1, lat2, lon2) {
+    const R = 6371000; // радиус Земли в метрах
+    const toRad = x => x * Math.PI / 180;
+    const dLat = toRad(lat2 - lat1);
+    const dLon = toRad(lon2 - lon1);
+    const a = Math.sin(dLat/2)**2 + Math.cos(toRad(lat1)) * Math.cos(toRad(lat2)) * Math.sin(dLon/2)**2;
+    return R * 2 * Math.asin(Math.sqrt(a));
+  }
+
+  // Обновление индикатора
+  function setStatus(text, isOk) {
+    const el = document.getElementById('status-box');
+    el.textContent = text;
+    el.className = 'status-box ' + (isOk ? 'status-ok' : 'status-error');
+  }
+
+  // АВТОМАТИЧЕСКАЯ ПРОВЕРКА GPS (без кнопки!)
+  function checkGPS() {
+    if (!navigator.geolocation) {
+      setStatus('GPS недоступен в браузере', false);
+      return;
+    }
+
+    setStatus('⏳ Определение местоположения...', false);
+
+    navigator.geolocation.getCurrentPosition(
+      pos => {
+        lastLat = pos.coords.latitude;
+        lastLon = pos.coords.longitude;
+        const d = getDistance(lastLat, lastLon, ZONE_LAT, ZONE_LON);
+        const inZone = d <= ZONE_RADIUS;
+
+        document.getElementById('debugCoords').textContent = `Координаты: ${lastLat.toFixed(4)}, ${lastLon.toFixed(4)} (${Math.round(d)} м от точки)`;
+
+        if (inZone) {
+          setStatus(`✅ В зоне "${ZONE_NAME}"`, true);
+          // Если смены нет, разрешаем открыть
+          if (!activeShift) {
+            document.getElementById('btnStart').disabled = false;
+          }
+        } else {
+          setStatus(`❌ Вне зоны (${Math.round(d)} м). Подойдите ближе.`, false);
+          document.getElementById('btnStart').disabled = true;
+        }
+      },
+      err => {
+        let msg = 'Ошибка GPS: ';
+        if (err.code === 1) msg += 'Нет разрешения! Проверьте настройки телефона.';
+        else if (err.code === 2) msg += 'Нет сигнала (возможно, внутри здания).';
+        else msg += 'Таймаут.';
+        setStatus(msg, false);
+        document.getElementById('btnStart').disabled = true;
+      },
+      { enableHighAccuracy: true, timeout: 15000, maximumAge: 0 }
+    );
+  }
+
+  function doLogin() {
+    const name = document.getElementById('workerName').value.trim();
+    if (!name) return alert('Введите ФИО');
+    
+    document.getElementById('whoami').textContent = name;
+    document.getElementById('loginBlock').style.display = 'none';
+    document.getElementById('workBlock').style.display = 'block';
+
+    restoreActiveShift();
+    checkGPS(); // Сразу проверяем зону при входе
+  }
+
+  function restoreActiveShift() {
+    const saved = localStorage.getItem(STORAGE_ACTIVE);
+    if (saved) {
+      try {
+        activeShift = JSON.parse(saved);
+        updateButtons();
+        startTimer();
+      } catch (e) {
+        console.error(e);
+        activeShift = null;
+      }
+    } else {
+      activeShift = null;
+    }
+  }
+
+  function startShift() {
+    activeShift = {
+      worker: document.getElementById('whoami').textContent,
+      start: new Date()
+    };
+    localStorage.setItem(STORAGE_ACTIVE, JSON.stringify(activeShift));
+    startTimer();
+    updateButtons();
+  }
+
+  function stopShift() {
+    // 1. Если смены нет - выходим
+    if (!activeShift) return;
+
+    // 2. ПРОВЕРКА ЗОНЫ ПРЯМО В МОМЕНТ ЗАКРЫТИЯ
+    if (lastLat === undefined || lastLon === undefined) {
+      alert('Сначала нужно получить координаты GPS.');
+      return;
+    }
+
+    const d = getDistance(lastLat, lastLon, ZONE_LAT, ZONE_LON);
+    
+    // Если вне зоны - НЕ ДАЁМ закрыть
+    if (d > ZONE_RADIUS) {
+      alert(`❌ Нельзя закрыть смену: вы вне зоны контроля! Расстояние до точки: ${Math.round(d)} м (допустимо до ${ZONE_RADIUS} м). Вернитесь на объект.`);
+      return; 
+    }
+
+    // 3. Расчёт времени (округление до МИНУТЫ)
+    const end = new Date();
+    const diffMs = end - activeShift.start;
+    const minutes = Math.round(diffMs / (1000 * 60)); // Округление до минуты
+    const hours = Math.floor(minutes / 60);
+    const mins = minutes % 60;
+
+    log.push({
+      worker: activeShift.worker,
+      date: activeShift.start.toLocaleDateString('ru-RU'),
+      start: activeShift.start.toLocaleTimeString('ru-RU', {hour:'2-digit', minute:'2-digit'}),
+      end: end.toLocaleTimeString('ru-RU', {hour:'2-digit', minute:'2-digit'}),
+      worked: `${hours} ч ${mins} мин`
+    });
+    
+    localStorage.setItem(STORAGE_LOG, JSON.stringify(log));
+    localStorage.removeItem(STORAGE_ACTIVE);
+    renderLog();
+
+    activeShift = null;
+    stopTimer();
+    updateButtons();
+    alert('✅ Смена завершена. Данные сохранены.');
+  }
+
+  function updateButtons() {
+    const btnStart = document.getElementById('btnStart');
+    const btnStop = document.getElementById('btnStop');
+
+    if (activeShift) {
+      // Смена открыта: зеленую блокируем, красную активируем
+      btnStart.disabled = true;
+      btnStop.disabled = false;
+    } else {
+      // Смены нет: зеленую активируем (если в зоне), красную блокируем
+      // Проверяем, есть ли координаты и в зоне ли мы
+      if (lastLat !== undefined && lastLon !== undefined) {
+        const d = getDistance(lastLat, lastLon, ZONE_LAT, ZONE_LON);
+        btnStart.disabled = d > ZONE_RADIUS; 
+      } else {
+        btnStart.disabled = true; // Ждем GPS
+      }
+      btnStop.disabled = true;
+    }
+  }
+
+  // Таймер
+  let timerInterval;
+  function startTimer() {
+    timerInterval = setInterval(() => {
+      if (!activeShift) { stopTimer(); return; }
+      const now = new Date();
+      const diff = Math.round((now - activeShift.start) / 1000);
+      const h = Math.floor(diff / 3600);
+      const m = Math.floor((diff % 3600) / 60);
+      const s = diff % 60;
+      document.getElementById('timer').textContent = `${h}:${m.toString().padStart(2,'0')}:${s.toString().padStart(2,'0')}`;
+      document.getElementById('timer').style.display = 'block';
+    }, 1000);
+  }
+  function stopTimer() { clearInterval(timerInterval); }
+
+  function renderLog() {
+    const tbody = document.getElementById('logBody');
+    tbody.innerHTML = '';
+    log.slice().reverse().forEach(r => {
+      const tr = document.createElement('tr');
+      tr.innerHTML = `<td>${r.worker}</td><td>${r.date}</td><td>${r.start}</td><td>${r.end}</td><td>${r.worked}</td>`;
+      tbody.appendChild(tr);
+    });
+  }
+
+  renderLog();
+</script>
+</body>
+</html>
