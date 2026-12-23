@@ -407,6 +407,22 @@
     $('loginBlock').style.display = 'block';
   }
 
+  function parseCoords(str) {
+    if (!str) return null;
+    const cleaned = String(str).replace(/[°"'NSEWnsew]/g, ' ').replace(/\s+/g, ' ').trim();
+    const parts = cleaned.split(/[,\s;]+/).filter(Boolean);
+    if (parts.length !== 2) return null;
+    const toNum = s => {
+      const n = parseFloat(String(s).replace(',', '.'));
+      return isFinite(n) ? n : null;
+    };
+    const a = toNum(parts[0]);
+    const b = toNum(parts[1]);
+    if (a === null || b === null) return null;
+    if (Math.abs(a) > 90 || Math.abs(b) > 180) return null;
+    return { lat: a, lon: b };
+  }
+
   function renderZonesList() {
     const el = $('zonesList');
     el.innerHTML = '';
@@ -435,11 +451,29 @@
       radInp.value = z.radius || 500;
       radInp.oninput = () => { zones[idx].radius = Math.max(10, parseInt(radInp.value) || 500); };
 
+      const coordInp = document.createElement('input');
+      coordInp.type = 'text';
+      coordInp.placeholder = 'Вставить координаты (широта, долгота)';
+      const coordBtn = document.createElement('button');
+      coordBtn.textContent = 'Разобрать';
+      coordBtn.onclick = () => {
+        const parsed = parseCoords(coordInp.value);
+        if (!parsed) return alert('Не удалось разобрать координаты');
+        latInp.value = parsed.lat;
+        lonInp.value = parsed.lon;
+        zones[idx].lat = parsed.lat;
+        zones[idx].lon = parsed.lon;
+        alert('Координаты подставлены');
+      };
+
       const row1 = document.createElement('div'); row1.className = 'row';
       row1.appendChild(nameInp);
 
       const row2 = document.createElement('div'); row2.className = 'row';
       row2.appendChild(latInp); row2.appendChild(lonInp); row2.appendChild(radInp);
+
+      const row3 = document.createElement('div'); row3.className = 'row';
+      row3.appendChild(coordInp); row3.appendChild(coordBtn);
 
       const btns = document.createElement('div'); btns.className = 'row';
       const gpsBtn = document.createElement('button');
@@ -469,6 +503,7 @@
 
       div.appendChild(row1);
       div.appendChild(row2);
+      div.appendChild(row3);
       div.appendChild(btns);
       el.appendChild(div);
     });
