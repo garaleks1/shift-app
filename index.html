@@ -16,6 +16,7 @@
   button.stop { background: #c0392b; color: #fff; }
   button.check { background: #007bff; color: #fff; }
   button.admin { background: #6c5ce7; color: #fff; }
+  button.logout { background: #95a5a6; color: #fff; }
   #status { padding: 12px; border-radius: 6px; text-align: center; font-weight: bold; margin: 12px 0; }
   #status.ok { background: #e8f5e9; color: #1b5e20; }
   #status.bad { background: #ffebee; color: #b71c1c; }
@@ -54,6 +55,7 @@
     <button id="btnStop" class="stop" disabled onclick="stopShift()">■ Закрыть смену</button>
   </div>
   <div id="timer"></div>
+  <button class="logout" onclick="doLogout()">Выйти</button>
 </div>
 
 <div id="adminBlock" class="card hidden">
@@ -135,6 +137,10 @@
   function timeStr(d) { return p2(d.getHours()) + ':' + p2(d.getMinutes()); }
   function dateStr(d) { return p2(d.getDate()) + '.' + p2(d.getMonth()+1) + '.' + d.getFullYear(); }
 
+  function anyZoneConfigured() {
+    return zones.some(z => typeof z.lat === 'number' && typeof z.lon === 'number');
+  }
+
   function findZone(lat, lon) {
     for (const z of zones) {
       if (typeof z.lat !== 'number' || typeof z.lon !== 'number') continue;
@@ -199,10 +205,9 @@
     if (geo.status === 'waiting') { el.classList.add('bad');  el.textContent = '⏳ Определение местоположения…'; return; }
     if (geo.status === 'error')   { el.classList.add('bad');  el.textContent = '❌ GPS: ' + geo.error; return; }
 
-    const anyConfigured = zones.some(z => typeof z.lat === 'number' && typeof z.lon === 'number');
-    if (!anyConfigured) {
+    if (!anyZoneConfigured()) {
       el.classList.add('warn');
-      el.textContent = 'GPS: ' + geo.lat.toFixed(5) + ', ' + geo.lon.toFixed(5) + ' — зоны не настроены';
+      el.textContent = 'Зоны не настроены. Обратитесь к начальнику участка.';
       return;
     }
     if (geo.inZone) {
@@ -224,13 +229,45 @@
 
   function syncButtons() {
     const isOpen = !!activeShift;
-    const canStart = !isOpen && geo.inZone === true;
+    const canStart = !isOpen && geo.inZone === true && anyZoneConfigured();
     $('btnStart').disabled = !canStart;
     $('btnStop').disabled = !isOpen;
     tick();
   }
 
-  function doLogin() {
+  async function loadZonesFromTable() {
+    if (!API_URL) return null;
+    try {
+      const resp = await fetch(API_URL, {
+        method: 'POST',
+        body: JSON.stringify({ action: 'zones' })
+      });
+      const data = await resp.json();
+      if (data.ok && Array.isArray(data.zones) && data.zones.length) {
+        zones = data.zones;
+        LS.set('zones', zones);
+        return zones;
+      }
+      return null;
+    } catch (e) {
+      return null;
+    }
+  }
+
+  async function saveZonesToTable() {
+    if (!API_URL) return { ok: false, error: 'API_URL не задан' };
+    try {
+      const resp = await fetch(API_URL, {
+        method: 'POST',
+        body: JSON.stringify({ action: 'saveZones', zones: zones })
+      });
+      return await resp.json();
+    } catch (e) {
+      return { ok: false, error: String(e) };
+    }
+  }
+
+  async function doLogin() {
     const n = $('workerName').value.trim();
     if (!n) return alert('Укажите фамилию и имя');
     worker = n;
@@ -238,13 +275,27 @@
     $('whoami').textContent = worker;
     $('loginBlock').style.display = 'none';
     $('workBlock').style.display = 'block';
+
+    await loadZonesFromTable();
     if (activeShift) startWatch();
     checkGPS();
     syncButtons();
   }
 
+  function doLogout() {
+    if (activeShift) {
+      if (!confirm('Смена открыта. Выйти?')) return;
+      stopWatch();
+    }
+    worker = '';
+    LS.del('workerName');
+    $('workBlock').style.display = 'none';
+    $('loginBlock').style.display = 'block';
+  }
+
   function startShift() {
     if (activeShift) return;
+    if (!anyZoneConfigured()) return alert('Зоны не настроены');
     if (!geo.inZone) return alert('Вы не в зоне — смена не может быть открыта');
     activeShift = {
       worker: worker,
@@ -428,11 +479,13 @@
     renderZonesList();
   }
 
-  function saveZones() {
+  async function saveZones() {
     LS.set('zones', zones);
+    const res = await saveZonesToTable();
+    if (res.ok) alert('Зоны сохранены и отправлены в таблицу');
+    else alert('Зоны сохранены локально. В таблицу не отправлено: ' + (res.error || ''));
     renderGps();
     syncButtons();
-    alert('Зоны сохранены');
   }
 
   function changePassword() {
@@ -447,6 +500,7 @@
   }
 
   window.doLogin = doLogin;
+  window.doLogout = doLogout;
   window.startShift = startShift;
   window.stopShift = stopShift;
   window.checkGPS = checkGPS;
