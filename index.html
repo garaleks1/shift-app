@@ -213,10 +213,10 @@
     }
     if (geo.inZone) {
       el.classList.add('ok');
-      el.textContent = '✅ В зоне «' + geo.zoneName + '» (' + Math.round(geo.dist) + ' м)';
+      el.textContent = '✅ Вы в рабочей зоне «' + geo.zoneName + '» (' + Math.round(geo.dist) + ' м)';
     } else {
       el.classList.add('bad');
-      el.textContent = '❌ Вне зон';
+      el.textContent = '❌ Вы находитесь вне рабочей зоны';
     }
   }
 
@@ -333,7 +333,7 @@
   function startShift() {
     if (activeShift) return;
     if (!anyZoneConfigured()) return alert('Зоны не настроены');
-    if (!geo.inZone) return alert('Вы не в зоне — смена не может быть открыта');
+    if (!geo.inZone) return alert('Вы находитесь вне рабочей зоны. Смена не может быть открыта.');
     activeShift = {
       worker: worker,
       startISO: new Date().toISOString(),
@@ -371,7 +371,8 @@
     checkGPS(() => {
       if (!shift) return;
       if (!geo.inZone) {
-        if (!confirm('Вы ВНЕ зон. Всё равно закрыть смену?')) return;
+        alert('Вы находитесь вне рабочей зоны. Закрыть смену можно только на объекте.');
+        return;
       }
 
       const start = new Date(shift.startISO);
