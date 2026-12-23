@@ -117,6 +117,7 @@
 
   let geo = { status: 'idle', lat: null, lon: null, dist: null, inZone: null, zoneName: '', error: '' };
   let watchId = null;
+  let timerId = null;
 
   function distanceM(lat1, lon1, lat2, lon2) {
     const R = 6371000, r = d => d * Math.PI / 180;
@@ -235,6 +236,11 @@
     tick();
   }
 
+  function startTimer() {
+    if (timerId) return;
+    timerId = setInterval(tick, 1000);
+  }
+
   async function loadZonesFromTable() {
     if (!API_URL) return null;
     try {
@@ -280,6 +286,7 @@
     if (activeShift) startWatch();
     checkGPS();
     syncButtons();
+    startTimer();
   }
 
   function doLogout() {
@@ -302,9 +309,11 @@
       startISO: new Date().toISOString(),
       startZone: geo.zoneName
     };
+    activeShift.start = new Date(activeShift.startISO);
     LS.set('activeShift', activeShift);
     startWatch();
     syncButtons();
+    startTimer();
   }
 
   async function sendToTabel(workerName, dateISO, hours, minutes) {
